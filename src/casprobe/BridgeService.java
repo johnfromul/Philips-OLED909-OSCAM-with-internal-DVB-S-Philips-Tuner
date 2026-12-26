@@ -1,8 +1,10 @@
 package casprobe;
 
 import android.media.MediaCas;
+import android.media.MediaCasException.UnsupportedCasException;
 import android.net.Uri;
 import android.os.IBinder;
+import android.os.RemoteException;
 import android.os.SystemClock;
 import java.io.*;
 import java.lang.reflect.Method;
@@ -212,6 +214,68 @@ public final class BridgeService {
     private static synchronized void startChild(int service,int transport) throws Exception {
         if(!stopping)running=new Running(service,transport);
     }
+
+    // A framework MediaCas instance can keep using a dead service connection
+    // across channel changes. The watchdog can give us a fresh process.
+    private static final class CasServiceWatch implements IBinder.DeathRecipient {
+        private static final String SERVICE = "android.hardware.cas.IMediaCasService/default";
+        private static final long COLD_RESTART_INTERVAL_MS = 60000;
+        private final long startedAt = SystemClock.elapsedRealtime();
+        private IBinder binder;
+        private volatile boolean died;
+        private boolean waiting;
+        private boolean monitoringUnavailable;
+        private boolean previouslyOpened;
+        private int consecutiveFailures;
+
+        @Override public void binderDied() {
+            // Binder callbacks must never wait for the child process or the log lock.
+            died = true;
+        }
+
+        boolean disconnected() {
+            return died || (binder != null && !binder.isBinderAlive());
+        }
+
+        boolean ready() {
+            if (monitoringUnavailable) return true;
+            if (binder != null) return !disconnected();
+            try {
+                IBinder candidate = (IBinder) Class.forName("android.os.ServiceManager")
+                        .getMethod("getService", String.class).invoke(null, SERVICE);
+                if (candidate != null) {
+                    candidate.linkToDeath(this, 0);
+                    binder = candidate;
+                    log("CAS_SERVICE_CONNECTED");
+                    return !disconnected();
+                }
+            } catch (RemoteException unavailable) {
+                // Service exited during registration. Resolve it again on the next attempt.
+            } catch (ReflectiveOperationException | SecurityException unavailable) {
+                monitoringUnavailable = true;
+                log("CAS_MONITOR_UNAVAILABLE error=" + unavailable.getClass().getSimpleName());
+                return true;
+            }
+            if (!waiting) log("CAS_SERVICE_WAIT");
+            waiting = true;
+            return false;
+        }
+
+        void opened() {
+            previouslyOpened = true;
+            consecutiveFailures = 0;
+        }
+
+        // A single unsupported result can occur while Android is starting up.
+        // After a fresh launch, bound restarts even if the plugin stays unavailable.
+        long retryDelay(long now) {
+            consecutiveFailures = Math.min(consecutiveFailures + 1, 5);
+            if (consecutiveFailures >= 2 &&
+                    (previouslyOpened || now - startedAt >= COLD_RESTART_INTERVAL_MS)) return 0;
+            return Math.min(1000L << (consecutiveFailures - 1), 10000L);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         DATE.setTimeZone(TimeZone.getTimeZone("Europe/Prague"));
         try (RandomAccessFile lockFile = new RandomAccessFile(ROOT+"/supervisor.lock", "rw")) {
@@ -219,7 +283,8 @@ public final class BridgeService {
             if(lock==null) {System.err.println("SUPERVISOR_ALREADY_RUNNING");System.exit(73);return;}
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {stopping=true;stopChild();}));
             try (PrintWriter pid = new PrintWriter(ROOT+"/supervisor.pid")) {pid.println(android.os.Process.myPid());}
-            log("SUPERVISOR_START metadata_cache=1 async_metadata=1");
+            log("SUPERVISOR_START metadata_cache=1 async_metadata=1 cas_watch=1");
+            CasServiceWatch casWatch = new CasServiceWatch();
             Map<String, ChannelMetadata> channelMetadata = new LinkedHashMap<>(16, 0.75f, true);
             ExecutorService metadataWorker = Executors.newSingleThreadExecutor();
             Future<ChannelMetadata> lookup = null;
@@ -231,6 +296,10 @@ public final class BridgeService {
             int metadataFailures = 0;
             try {
             while(!stopping) {
+                if (casWatch.disconnected()) {
+                    log("SUPERVISOR_RECYCLE reason=cas_service_died");
+                    break;
+                }
                 String channel;
                 try {
                     channel = currentChannel();
@@ -281,6 +350,12 @@ public final class BridgeService {
                         log("CHILD_EXIT status="+status);
                     }
                     if(selected!=null && running==null && SystemClock.elapsedRealtime()>=retryAt) {
+                        phase = "cas_service";
+                        if (!casWatch.ready()) {
+                            retryAt = SystemClock.elapsedRealtime() + 1000;
+                            SystemClock.sleep(400);
+                            continue;
+                        }
                         phase = "metadata_query";
                         ChannelMetadata info = channelMetadata.get(selected);
                         boolean cacheHit = info != null;
@@ -325,11 +400,21 @@ public final class BridgeService {
                             phase = "start_bridge";
                             log("START service="+info.service+" tsid="+info.transport);
                             startChild(info.service,info.transport);
+                            casWatch.opened();
                         }
                     }
+                } catch (UnsupportedCasException error) {
+                    long now = SystemClock.elapsedRealtime();
+                    long delay = casWatch.retryDelay(now);
+                    if (delay == 0) {
+                        log("SUPERVISOR_RECYCLE reason=repeated_unsupported_cas");
+                        break;
+                    }
+                    log("RETRY phase=start_bridge error=UnsupportedCasException retry_ms=" + delay);
+                    retryAt = now + delay;
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
-                    break;
+                    return;
                 } catch(Exception error) {
                     log("RETRY phase="+phase+" error="+error.getClass().getSimpleName());
                     retryAt=SystemClock.elapsedRealtime()+3000;
@@ -343,5 +428,7 @@ public final class BridgeService {
                 lock.release();
             }
         }
+        // app_process may still have framework threads after main returns.
+        if (!stopping) System.exit(75);
     }
 }

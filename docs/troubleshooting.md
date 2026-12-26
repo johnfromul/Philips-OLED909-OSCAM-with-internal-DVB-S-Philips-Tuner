@@ -51,6 +51,15 @@ Standard Linux CA ioctl success assumptions do not apply to this vendor ABI. The
 
 This happened with unpatched upstream r11968: ECM_INFO metadata was sent to the bridge's protocol-v1 connection. Apply the supplied pinned OSCam patch and rebuild. It gates ECM_INFO on negotiated protocol version at least 2, preserving the existing bridge framing. Do not suppress arbitrary unknown frame bytes, because that can desynchronize the parser.
 
+## MediaCas recovery after standby
+
+If `bridge.log` repeats `UnsupportedCasException` and Android logs `DeadObjectException` from MediaCas, check for `cas_watch=1` in the latest `SUPERVISOR_START` entry.
+
+- `CAS_SERVICE_WAIT` means the supervisor is waiting for Android to publish the service. `CAS_SERVICE_CONNECTED` confirms registration for disconnect notifications.
+- `SUPERVISOR_RECYCLE reason=cas_service_died` means the supervisor detected a lost connection. Look for a new `SUPERVISOR_START` followed by `CAS_SERVICE_CONNECTED` when the main tuner is active.
+- `SUPERVISOR_RECYCLE reason=repeated_unsupported_cas` is the fallback after two failed opens following a working session. A fresh process with no successful session backs off for up to ten seconds between attempts and waits at least one minute before restarting for this reason.
+- `CAS_MONITOR_UNAVAILABLE` means service monitoring could not be registered. The exception-based fallback still runs.
+
 ## CAS `IllegalStateException` and TV restart
 
 After several service restarts, the vendor CAS path temporarily refused new sessions with `IllegalStateException`; a TV restart followed during that investigation. The cause is still unknown. A later boot restored the working configuration and playback, but this is not a demonstrated permanent fix.

@@ -1,5 +1,13 @@
 # Bridge versions
 
+## MediaCas recovery (26 December 2026)
+
+A stale Android Binder connection could leave the supervisor retrying indefinitely after standby. The new supervisor watches the MediaCas service and exits cleanly on connection loss. The existing watchdog starts a fresh process. If Android is still starting MediaCas, the supervisor waits for it.
+
+Only `bridge-service.jar` changed since the November reliability release. The archive includes the deployed JAR, the ARM64 bridge, the diagnostics collector and wrapper, and `SHA256SUMS`.
+
+On the OLED909, the watchdog relaunched the supervisor in three seconds during deployment. Play TV reported video availability four seconds later and Android showed an active audio track. An isolated process on the TV registered for Binder notifications and handled a simulated death callback. Host tests simulated standby, delayed startup, transient errors and persistent failures. A physical power cycle remains untested.
+
 ## Previous TV build (25 November 2026)
 
 The release archive contains the exact files saved from the TV. This version cached channel metadata to speed up returning to the previous channel, logged PID binding failures, and collected diagnostics on USB with an internal Download fallback. The archived JAR is the reference for the exact supervisor build. The matching historical Java source snapshot was unavailable.

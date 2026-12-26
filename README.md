@@ -6,7 +6,9 @@ English setup and engineering notes for a TV-specific integration of OSCam with 
 
 ## Bridge builds
 
-See [bridge versions](docs/bridge-versions.md) for the current build, the previous TV backup, and verification results. The current build moves metadata queries off the supervisor loop, safely replaces DVB filters, and preserves diagnostics offsets across restarts.
+The [MediaCas recovery release](https://github.com/johnfromul/Philips-OLED909-OSCAM-with-internal-DVB-S-Philips-Tuner/releases/tag/bridge-2026-12-26-cas-recovery) restores the bridge automatically when Android restarts its MediaCas service. The supervisor waits for the service during startup and lets the watchdog launch a fresh supervisor if the connection dies. OSCam keeps running during recovery.
+
+See [bridge versions and test results](docs/bridge-versions.md) and [recovery log messages](docs/troubleshooting.md#mediacas-recovery-after-standby).
 
 ## Tested TV and firmware
 
